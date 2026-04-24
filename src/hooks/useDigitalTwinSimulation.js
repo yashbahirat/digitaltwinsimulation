@@ -38,6 +38,16 @@ const randomRange = (min, max) => min + Math.random() * (max - min)
 
 const randomPick = (items) => items[Math.floor(Math.random() * items.length)]
 
+const MAX_HISTORY = 60
+const LINE_HEALTH_WINDOW_MS = 5 * 60 * 1000
+
+const MACHINE_TEMPLATES = [
+  { id: 'MX-101', name: 'Press Cell A', tempOffset: -4, vibOffset: -0.16, sensitivity: 0.92 },
+  { id: 'MX-204', name: 'Milling Cell B', tempOffset: 1.5, vibOffset: 0.08, sensitivity: 1.04 },
+  { id: 'MX-319', name: 'Welding Cell C', tempOffset: 3.2, vibOffset: 0.15, sensitivity: 1.12 },
+  { id: 'MX-406', name: 'Robot Cell D', tempOffset: -1.8, vibOffset: -0.05, sensitivity: 0.97 },
+]
+
 const createTimestamp = () =>
   new Date().toLocaleTimeString('en-US', {
     hour12: false,
@@ -50,6 +60,43 @@ const getHealthStatus = (temperature, vibration) => {
   if (temperature >= 92 || vibration >= 2.1) return 'critical'
   if (temperature >= 78 || vibration >= 1.35) return 'warning'
   return 'healthy'
+}
+
+const buildMachineSnapshot = (temperature, vibration, failureProbability, mode) => {
+  const machines = MACHINE_TEMPLATES.map((machine) => {
+    const machineTemp = clamp(temperature + machine.tempOffset + randomRange(-2.2, 2.2), 35, 130)
+    const machineVibration = clamp(vibration + machine.vibOffset + randomRange(-0.12, 0.12), 0.2, 3.2)
+
+    const localRisk = clamp(
+      failureProbability * machine.sensitivity +
+        (machineTemp - 72) * 0.9 +
+        (machineVibration - 1.1) * 28 +
+        (mode === 'failure' ? 12 : 0),
+      0,
+      100,
+    )
+
+    const healthScore = clamp(Math.round(100 - localRisk), 0, 100)
+
+    let status = 'healthy'
+    if (healthScore < 40) status = 'critical'
+    else if (healthScore < 70) status = 'warning'
+
+    return {
+      id: machine.id,
+      name: machine.name,
+      healthScore,
+      status,
+      temperature: machineTemp,
+      vibration: machineVibration,
+    }
+  })
+
+  const lineHealthScore = Math.round(
+    machines.reduce((sum, machine) => sum + machine.healthScore, 0) / machines.length,
+  )
+
+  return { machines, lineHealthScore }
 }
 
 const getRecommendations = (status, failureProbability, mode, temperature, vibration) => {
@@ -84,29 +131,50 @@ const getRecommendations = (status, failureProbability, mode, temperature, vibra
   return actions.slice(0, 4)
 }
 
-const createInitialData = () => ({
-  mode: 'normal',
-  temperature: 62,
-  vibration: 0.92,
-  failureProbability: 8,
-  remainingUsefulLife: 14400,
-  status: 'healthy',
-  sensorIds: SENSOR_IDS,
-  logs: [
-    {
-      id: 1,
-      level: 'info',
-      timestamp: createTimestamp(),
-      message: 'Digital twin boot sequence complete.',
+const createInitialData = () => {
+  const machineState = buildMachineSnapshot(62, 0.92, 8, 'normal')
+  const now = Date.now()
+
+  return {
+    mode: 'normal',
+    temperature: 62,
+    vibration: 0.92,
+    failureProbability: 8,
+    remainingUsefulLife: 14400,
+    status: 'healthy',
+    sensorIds: SENSOR_IDS,
+    history: {
+      temperature: Array.from({ length: MAX_HISTORY }, (_, index) => ({
+        t: index,
+        value: 62,
+      })),
+      vibration: Array.from({ length: MAX_HISTORY }, (_, index) => ({
+        t: index,
+        value: 0.92,
+      })),
     },
-    {
-      id: 2,
-      level: 'info',
-      timestamp: createTimestamp(),
-      message: 'IIoT stream connected to edge orchestrator.',
-    },
-  ],
-})
+    machines: machineState.machines,
+    lineHealthScore: machineState.lineHealthScore,
+    lineHealthHistory: Array.from({ length: 120 }, (_, index) => ({
+      t: now - (119 - index) * 2500,
+      value: machineState.lineHealthScore,
+    })),
+    logs: [
+      {
+        id: 1,
+        level: 'info',
+        timestamp: createTimestamp(),
+        message: 'Digital twin boot sequence complete.',
+      },
+      {
+        id: 2,
+        level: 'info',
+        timestamp: createTimestamp(),
+        message: 'IIoT stream connected to edge orchestrator.',
+      },
+    ],
+  }
+}
 
 export function useDigitalTwinSimulation() {
   const [data, setData] = useState(createInitialData)
@@ -126,6 +194,7 @@ export function useDigitalTwinSimulation() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       setData((current) => {
+        const now = Date.now()
         const modeConfig = SIM_MODES[current.mode]
 
         const nextTemperature = clamp(
@@ -165,7 +234,29 @@ export function useDigitalTwinSimulation() {
         )
 
         const nextStatus = getHealthStatus(nextTemperature, nextVibration)
+        const nextMachineState = buildMachineSnapshot(
+          nextTemperature,
+          nextVibration,
+          nextFailureProbability,
+          current.mode,
+        )
         let nextLogs = current.logs
+
+        const nextHistory = {
+          temperature: [
+            ...current.history.temperature.slice(-MAX_HISTORY + 1),
+            { t: now, value: nextTemperature },
+          ],
+          vibration: [
+            ...current.history.vibration.slice(-MAX_HISTORY + 1),
+            { t: now, value: nextVibration },
+          ],
+        }
+
+        const nextLineHealthHistory = [
+          ...current.lineHealthHistory,
+          { t: now, value: nextMachineState.lineHealthScore },
+        ].filter((entry) => now - entry.t <= LINE_HEALTH_WINDOW_MS)
 
         nextLogs = pushLog(nextLogs, 'info', 'Sensor data updated from edge gateway.')
 
@@ -193,6 +284,10 @@ export function useDigitalTwinSimulation() {
           failureProbability: nextFailureProbability,
           remainingUsefulLife: nextRul,
           status: nextStatus,
+          history: nextHistory,
+          machines: nextMachineState.machines,
+          lineHealthScore: nextMachineState.lineHealthScore,
+          lineHealthHistory: nextLineHealthHistory,
           logs: nextLogs,
         }
       })

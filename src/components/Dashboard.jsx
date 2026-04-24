@@ -7,6 +7,9 @@ import ModeControls from './ModeControls'
 import AlertSystem from './AlertSystem'
 import LogsPanel from './LogsPanel'
 import RecommendationsPanel from './RecommendationsPanel'
+import TrendCharts from './TrendCharts'
+import MultiMachineTwinView from './MultiMachineTwinView'
+import LineHealthHistoryPanel from './LineHealthHistoryPanel'
 import { useDigitalTwinSimulation } from '../hooks/useDigitalTwinSimulation'
 
 const formatRul = (secondsLeft) => {
@@ -56,6 +59,10 @@ export default function Dashboard() {
     vibration,
     failureProbability,
     remainingUsefulLife,
+    history,
+    machines,
+    lineHealthScore,
+    lineHealthHistory,
     recommendations,
     logs,
   } = useDigitalTwinSimulation()
@@ -142,6 +149,12 @@ export default function Dashboard() {
                 sensorId={sensorIds.vibration}
               />
             </div>
+
+            <TrendCharts history={history} />
+
+            <MultiMachineTwinView machines={machines} lineHealthScore={lineHealthScore} />
+
+            <LineHealthHistoryPanel lineHealthHistory={lineHealthHistory} />
 
             <RecommendationsPanel recommendations={recommendations} />
           </motion.div>
